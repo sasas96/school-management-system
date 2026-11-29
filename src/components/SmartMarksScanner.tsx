@@ -1,5 +1,5 @@
 
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Download,
@@ -11,6 +11,13 @@ import {
 } from 'lucide-react';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist';
+import {
+  createMarkListTemplate,
+  deleteMarkListTemplate,
+  getMarkListTemplates,
+  getTemplateFileUrl,
+  type MarkListTemplate,
+} from '@/services/markListTemplates';
 import type {
   Student,
   AssessmentRecord,
@@ -85,6 +92,10 @@ export default function SmartMarksScanner({
   const [previewUrl, setPreviewUrl] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [templates, setTemplates] = useState<MarkListTemplate[]>([]);
+  const [templateName, setTemplateName] = useState('');
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [templatesLoading, setTemplatesLoading] = useState(false);
 
   const [rowStart, setRowStart] = useState(30);
   const [rowHeight, setRowHeight] = useState(3);
@@ -95,6 +106,124 @@ export default function SmartMarksScanner({
   );
 
   const [columns, setColumns] = useState<FillColumn[]>(DEFAULT_COLUMNS);
+
+  const loadTemplates = async () => {
+    setTemplatesLoading(true);
+    try {
+      const saved = await getMarkListTemplates();
+      setTemplates(saved);
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : 'تعذر تحميل القوالب المحفوظة.'
+      );
+    } finally {
+      setTemplatesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadTemplates();
+  }, []);
+
+  const saveCurrentTemplate = async () => {
+    if (!file) {
+      setError('رفع الوثيقة أولاً قبل حفظها كقالب.');
+      return;
+    }
+    if (!templateName.trim()) {
+      setError('دخل اسم القالب أولاً.');
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    try {
+      const saved = await createMarkListTemplate(templateName, file, {
+        rowStart,
+        rowHeight,
+        rowsPerPage,
+        fontSize,
+        columns,
+        selectedDate,
+      });
+      setTemplates((current) => [saved, ...current]);
+      setSelectedTemplateId(saved.id);
+      setTemplateName('');
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : 'تعذر حفظ القالب.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applySavedTemplate = async () => {
+    const template = templates.find((item) => item.id === selectedTemplateId);
+    if (!template) {
+      setError('اختار قالباً محفوظاً أولاً.');
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    try {
+      const url = await getTemplateFileUrl(template.storage_path);
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('تعذر تحميل ملف القالب.');
+      const blob = await response.blob();
+      const extension = template.storage_path.split('.').pop()?.toLowerCase();
+      const mimeType =
+        extension === 'png'
+          ? 'image/png'
+          : extension === 'jpg' || extension === 'jpeg'
+            ? 'image/jpeg'
+            : 'application/pdf';
+      const restoredFile = new File(
+        [blob],
+        `${template.name}.${extension || 'pdf'}`,
+        { type: mimeType }
+      );
+
+      const config = template.template_config ?? {};
+      if (typeof config.rowStart === 'number') setRowStart(config.rowStart);
+      if (typeof config.rowHeight === 'number') setRowHeight(config.rowHeight);
+      if (typeof config.rowsPerPage === 'number') setRowsPerPage(config.rowsPerPage);
+      if (typeof config.fontSize === 'number') setFontSize(config.fontSize);
+      if (typeof config.selectedDate === 'string') setSelectedDate(config.selectedDate);
+      if (Array.isArray(config.columns)) setColumns(config.columns as FillColumn[]);
+
+      await handleFile(restoredFile);
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : 'تعذر فتح القالب المحفوظ.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeSavedTemplate = async () => {
+    const template = templates.find((item) => item.id === selectedTemplateId);
+    if (!template) return;
+    if (!window.confirm(`واش متأكد بغيتي تحذف القالب "${template.name}"؟`)) return;
+
+    setBusy(true);
+    setError('');
+    try {
+      await deleteMarkListTemplate(template);
+      setTemplates((current) => current.filter((item) => item.id !== template.id));
+      setSelectedTemplateId('');
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : 'تعذر حذف القالب.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const marksByStudent = useMemo(() => {
     const result = new Map<string, Record<string, number>>();
@@ -518,6 +647,66 @@ export default function SmartMarksScanner({
                   {file.name}
                 </p>
               )}
+            </div>
+
+            <div className="rounded-xl border p-4">
+              <h3 className="mb-3 font-semibold">Saved templates</h3>
+              <div className="space-y-2">
+                <select
+                  value={selectedTemplateId}
+                  onChange={(event) => setSelectedTemplateId(event.target.value)}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                  disabled={templatesLoading || templates.length === 0}
+                >
+                  <option value="">
+                    {templatesLoading
+                      ? 'Loading templates…'
+                      : templates.length
+                        ? 'Select a saved template'
+                        : 'No saved templates yet'}
+                  </option>
+                  {templates.map((template) => (
+                    <option key={template.id} value={template.id}>
+                      {template.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void applySavedTemplate()}
+                    disabled={!selectedTemplateId || busy}
+                    className="flex-1 rounded-lg bg-sky-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                  >
+                    Use template
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeSavedTemplate()}
+                    disabled={!selectedTemplateId || busy}
+                    className="rounded-lg border border-rose-200 px-3 py-2 text-sm text-rose-600 disabled:opacity-50"
+                    aria-label="Delete selected template"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                <div className="border-t pt-3">
+                  <input
+                    value={templateName}
+                    onChange={(event) => setTemplateName(event.target.value)}
+                    placeholder="New template name"
+                    className="mb-2 w-full rounded-lg border px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void saveCurrentTemplate()}
+                    disabled={!file || !templateName.trim() || busy}
+                    className="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                  >
+                    Save current document as template
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="rounded-xl border p-4">
