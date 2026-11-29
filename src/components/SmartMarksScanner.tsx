@@ -597,7 +597,9 @@ export default function SmartMarksScanner({
     }
   };
 
-  // Always export a PDF, regardless of whether the uploaded source is a PDF or image.
+  // Create a brand-new PDF. The uploaded template is rasterized as a high-resolution
+  // background so the exported pages look like photocopies of the template, while
+  // the marks are drawn cleanly on top. The uploaded PDF itself is never modified.
   const exportPdf = async () => {
     if (!validateBeforeExport() || !file || !fileKind) return;
 
@@ -605,76 +607,119 @@ export default function SmartMarksScanner({
     setError('');
 
     try {
-      let output: PDFDocument;
-      let pages: ReturnType<PDFDocument['getPages']>;
+      const output = await PDFDocument.create();
+      const font = await output.embedFont(StandardFonts.Helvetica);
+      const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
+
+      type RenderedTemplatePage = {
+        pngBytes: Uint8Array;
+        width: number;
+        height: number;
+      };
+      const renderedPages: RenderedTemplatePage[] = [];
 
       if (fileKind === 'pdf') {
         if (!pdfBytes) {
           throw new Error('ملف PDF الأصلي غير جاهز. عاود رفع الوثيقة.');
         }
 
-        // Keep the original PDF pages and their design intact.
-        output = await PDFDocument.load(pdfBytes);
+        const sourcePdf = await pdfjs.getDocument({
+          data: new Uint8Array(pdfBytes.slice(0)),
+        }).promise;
 
-        const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
+        // Render each source page at high resolution once. If the class needs
+        // more pages than the template has, the last template page is repeated.
+        for (let pageNumber = 1; pageNumber <= sourcePdf.numPages; pageNumber += 1) {
+          const sourcePage = await sourcePdf.getPage(pageNumber);
+          const baseViewport = sourcePage.getViewport({ scale: 1 });
+          const renderScale = 2.5;
+          const renderViewport = sourcePage.getViewport({ scale: renderScale });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(renderViewport.width);
+          canvas.height = Math.ceil(renderViewport.height);
+          const context = canvas.getContext('2d');
+          if (!context) throw new Error('تعذر تجهيز صورة القالب للتصدير.');
 
-        // If the class needs more pages than the source PDF contains,
-        // duplicate the first source page as the background for the extra pages.
-        while (output.getPageCount() < requiredPages) {
-          const [copiedPage] = await output.copyPages(output, [0]);
-          output.addPage(copiedPage);
-        }
+          await sourcePage.render({
+            canvasContext: context,
+            canvas,
+            viewport: renderViewport,
+          }).promise;
 
-        pages = output.getPages();
-      } else {
-        // Convert a scanned JPG/PNG into a new PDF with the scan as its background.
-        const imageBytes = new Uint8Array(await file.arrayBuffer());
-        output = await PDFDocument.create();
+          const dataUrl = canvas.toDataURL('image/png');
+          const base64 = dataUrl.split(',')[1];
+          if (!base64) throw new Error('تعذر تحويل صفحة القالب إلى صورة.');
+          const binary = atob(base64);
+          const pngBytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) {
+            pngBytes[index] = binary.charCodeAt(index);
+          }
 
-        const embeddedImage =
-          file.type === 'image/png'
-            ? await output.embedPng(imageBytes)
-            : await output.embedJpg(imageBytes);
-
-        const imageAspectRatio = embeddedImage.width / embeddedImage.height;
-        const pageWidth = imageAspectRatio >= 1 ? 842 : 595;
-        const pageHeight = pageWidth / imageAspectRatio;
-        const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
-
-        for (let pageIndex = 0; pageIndex < requiredPages; pageIndex += 1) {
-          const page = output.addPage([pageWidth, pageHeight]);
-          page.drawImage(embeddedImage, {
-            x: 0,
-            y: 0,
-            width: pageWidth,
-            height: pageHeight,
+          renderedPages.push({
+            pngBytes,
+            width: baseViewport.width,
+            height: baseViewport.height,
           });
+          canvas.width = 0;
+          canvas.height = 0;
         }
-
-        pages = output.getPages();
+      } else {
+        const imageBytes = new Uint8Array(await file.arrayBuffer());
+        const embedded = file.type === 'image/png'
+          ? await output.embedPng(imageBytes)
+          : await output.embedJpg(imageBytes);
+        renderedPages.push({
+          pngBytes: imageBytes,
+          width: embedded.width,
+          height: embedded.height,
+        });
       }
 
-      const font = await output.embedFont(StandardFonts.Helvetica);
+      if (renderedPages.length === 0) {
+        throw new Error('القالب ما فيه حتى صفحة قابلة للتصدير.');
+      }
 
-      pages.forEach((page, pageIndex) => {
-        const { width, height } = page.getSize();
+      for (let pageIndex = 0; pageIndex < requiredPages; pageIndex += 1) {
+        const templatePage = renderedPages[Math.min(pageIndex, renderedPages.length - 1)];
+        const pageWidth = fileKind === 'pdf'
+          ? templatePage.width
+          : (templatePage.width >= templatePage.height ? 842 : 595);
+        const pageHeight = fileKind === 'pdf'
+          ? templatePage.height
+          : pageWidth * (templatePage.height / templatePage.width);
+
+        const page = output.addPage([pageWidth, pageHeight]);
+        const background = fileKind === 'pdf'
+          ? await output.embedPng(templatePage.pngBytes)
+          : file!.type === 'image/png'
+            ? await output.embedPng(templatePage.pngBytes)
+            : await output.embedJpg(templatePage.pngBytes);
+
+        // Full-page raster background: the new PDF visually reproduces the template.
+        page.drawImage(background, {
+          x: 0,
+          y: 0,
+          width: pageWidth,
+          height: pageHeight,
+        });
+
         const firstStudentIndex = pageIndex * rowsPerPage;
-        const scaledFontSize = fontSize * (width / 595);
+        const scaledFontSize = fontSize * (pageWidth / 595);
 
         for (let row = 0; row < rowsPerPage; row += 1) {
           const studentIndex = firstStudentIndex + row;
           if (studentIndex >= students.length) break;
 
-          // rowStart and rowHeight are measured from the top of the page.
-          const yFromTop = ((rowStart + row * rowHeight) / 100) * height;
-          const textY = height - yFromTop - scaledFontSize * 0.35;
+          // rowStart and rowHeight are percentages measured from the top.
+          const yFromTop = ((rowStart + row * rowHeight) / 100) * pageHeight;
+          const textY = pageHeight - yFromTop - scaledFontSize * 0.35;
 
           for (const column of columns) {
             const mark = getMark(studentIndex, column.id);
             if (mark === undefined || !Number.isFinite(mark)) continue;
 
             const text = cleanNumber(mark);
-            const centerX = (column.x / 100) * width;
+            const centerX = (column.x / 100) * pageWidth;
             const textWidth = font.widthOfTextAtSize(text, scaledFontSize);
 
             page.drawText(text, {
@@ -686,14 +731,14 @@ export default function SmartMarksScanner({
             });
           }
         }
-      });
+      }
 
       const outputBytes = await output.save();
       const blob = new Blob([outputBytes as BlobPart], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `filled-mark-list-${Date.now()}.pdf`;
+      link.download = `photocopy-mark-list-${Date.now()}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -722,7 +767,7 @@ export default function SmartMarksScanner({
               Fill Marks List
             </h2>
             <p className="text-sm text-slate-500">
-              قراءة النقط المسجلة وتعبئة نسخة من اللائحة الأصلية
+              إنشاء نسخة PDF جديدة بنفس شكل القالب مع إضافة النقط
             </p>
           </div>
 
@@ -757,7 +802,7 @@ export default function SmartMarksScanner({
                 className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white"
               >
                 <Upload size={17} />
-                Upload original list
+                Upload template (PDF / image)
               </button>
 
               <p className="mt-2 text-xs text-slate-500">
@@ -1035,7 +1080,7 @@ export default function SmartMarksScanner({
             {!file && (
               <div className="flex min-h-80 flex-col items-center justify-center rounded-xl border bg-slate-50 text-slate-400">
                 <FileText size={42} />
-                <p className="mt-3 text-sm">Upload your original mark list</p>
+                <p className="mt-3 text-sm">Upload your blank template</p>
               </div>
             )}
 
