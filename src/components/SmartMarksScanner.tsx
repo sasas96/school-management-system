@@ -1,5 +1,5 @@
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   AlertCircle,
   Download,
@@ -106,6 +106,9 @@ export default function SmartMarksScanner({
   );
 
   const [columns, setColumns] = useState<FillColumn[]>(DEFAULT_COLUMNS);
+  const [calibrationMode, setCalibrationMode] = useState<'rowStart' | 'rowSpacing' | 'column' | null>(null);
+  const [calibrationColumnId, setCalibrationColumnId] = useState(DEFAULT_COLUMNS[0].id);
+  const [firstSpacingPoint, setFirstSpacingPoint] = useState<number | null>(null);
 
   const loadTemplates = async () => {
     setTemplatesLoading(true);
@@ -758,6 +761,42 @@ export default function SmartMarksScanner({
     columns.some((column) => getMark(index, column.id) === undefined)
   ).length;
 
+  const handlePreviewCalibrationClick = (event: MouseEvent<HTMLCanvasElement>) => {
+    if (!calibrationMode) return;
+    const canvas = event.currentTarget;
+    const bounds = canvas.getBoundingClientRect();
+    const xPercent = ((event.clientX - bounds.left) / bounds.width) * 100;
+    const yPercent = ((event.clientY - bounds.top) / bounds.height) * 100;
+
+    if (calibrationMode === 'rowStart') {
+      setRowStart(Number(yPercent.toFixed(2)));
+      setCalibrationMode(null);
+    } else if (calibrationMode === 'rowSpacing') {
+      if (firstSpacingPoint === null) {
+        setFirstSpacingPoint(yPercent);
+        setError('دابا كليكي على وسط السطر الثاني الموالي مباشرة.');
+        return;
+      }
+      const spacing = Math.abs(yPercent - firstSpacingPoint);
+      if (spacing <= 0 || spacing > 10) {
+        setError('المسافة غير صالحة. اختار جوج أسطر متتابعين بوضوح.');
+        setFirstSpacingPoint(null);
+        return;
+      }
+      setRowHeight(Number(spacing.toFixed(3)));
+      setFirstSpacingPoint(null);
+      setCalibrationMode(null);
+      setError('');
+    } else if (calibrationMode === 'column') {
+      updateColumn(calibrationColumnId, { x: Number(xPercent.toFixed(2)) });
+      setCalibrationMode(null);
+    }
+  };
+
+  useEffect(() => {
+    if (file && previewUrl) void refreshPreview();
+  }, [rowStart, rowHeight, columns]);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3">
       <div className="flex max-h-[95vh] w-full max-w-7xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
@@ -1054,6 +1093,58 @@ export default function SmartMarksScanner({
           </section>
 
           <section className="min-w-0 space-y-3">
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-3">
+              <h3 className="font-semibold text-sky-900">Template calibration</h3>
+              <p className="mt-1 text-xs text-sky-800">
+                عاير كل قالب بوحدو: اختار العملية، ومن بعد كليكي مباشرة على المعاينة.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setCalibrationMode('rowStart'); setFirstSpacingPoint(null); setError('كليكي على وسط خانة أول تلميذ فالسطر الأول.'); }}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold ${calibrationMode === 'rowStart' ? 'bg-sky-700 text-white' : 'border bg-white text-sky-900'}`}
+                >
+                  Set first student row
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCalibrationMode('rowSpacing'); setFirstSpacingPoint(null); setError('كليكي أولاً على وسط السطر الأول، ثم وسط السطر الثاني الموالي.'); }}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold ${calibrationMode === 'rowSpacing' ? 'bg-sky-700 text-white' : 'border bg-white text-sky-900'}`}
+                >
+                  Set row spacing (2 clicks)
+                </button>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <select
+                  value={calibrationColumnId}
+                  onChange={(event) => setCalibrationColumnId(event.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border bg-white px-2 py-2 text-xs"
+                >
+                  {columns.map((column) => (
+                    <option key={column.id} value={column.id}>{column.label}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => { setCalibrationMode('column'); setFirstSpacingPoint(null); setError('كليكي على وسط الخانة ديال العمود المختار.'); }}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold ${calibrationMode === 'column' ? 'bg-sky-700 text-white' : 'border bg-white text-sky-900'}`}
+                >
+                  Set column position
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setCalibrationMode(null); setFirstSpacingPoint(null); setError(''); }}
+                  className="rounded-lg border bg-white px-3 py-2 text-xs"
+                >
+                  Cancel calibration
+                </button>
+              </div>
+              {calibrationMode && (
+                <p className="mt-2 text-xs font-semibold text-sky-900">
+                  Calibration active — click the correct position on the preview.
+                </p>
+              )}
+            </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">Preview</h3>
               <button
@@ -1088,7 +1179,8 @@ export default function SmartMarksScanner({
               <div className="max-h-[65vh] overflow-auto rounded-xl border bg-slate-100 p-2">
                 <canvas
                   ref={previewCanvasRef}
-                  className="mx-auto h-auto max-w-full bg-white shadow"
+                  onClick={handlePreviewCalibrationClick}
+                  className={`mx-auto h-auto max-w-full bg-white shadow ${calibrationMode ? 'cursor-crosshair' : ''}`}
                 />
               </div>
             )}
