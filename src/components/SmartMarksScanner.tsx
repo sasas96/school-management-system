@@ -486,101 +486,112 @@ export default function SmartMarksScanner({
     }
   };
 
-  const exportImage = () => {
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-
-    const link = document.createElement('a');
-    link.download = `filled-mark-list-${Date.now()}.png`;
-    link.href = canvas.toDataURL('image/png');
-    link.click();
-  };
-
+  // Always export a PDF, regardless of whether the uploaded source is a PDF or image.
   const exportPdf = async () => {
-    if (!pdfBytes) return;
+    if (!file || !fileKind) return;
 
     setBusy(true);
     setError('');
 
     try {
-      const original = await PDFDocument.load(pdfBytes);
-      const font = await original.embedFont(StandardFonts.Helvetica);
-      const pages = original.getPages();
+      let output: PDFDocument;
+      let pages: ReturnType<PDFDocument['getPages']>;
 
-      for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
-        const page = pages[pageIndex];
+      if (fileKind === 'pdf') {
+        if (!pdfBytes) {
+          throw new Error('ملف PDF الأصلي غير جاهز. عاود رفع الوثيقة.');
+        }
+
+        // Keep the original PDF pages and their design intact.
+        output = await PDFDocument.load(pdfBytes);
+
+        const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
+
+        // If the class needs more pages than the source PDF contains,
+        // duplicate the first source page as the background for the extra pages.
+        while (output.getPageCount() < requiredPages) {
+          const [copiedPage] = await output.copyPages(output, [0]);
+          output.addPage(copiedPage);
+        }
+
+        pages = output.getPages();
+      } else {
+        // Convert a scanned JPG/PNG into a new PDF with the scan as its background.
+        const imageBytes = new Uint8Array(await file.arrayBuffer());
+        output = await PDFDocument.create();
+
+        const embeddedImage =
+          file.type === 'image/png'
+            ? await output.embedPng(imageBytes)
+            : await output.embedJpg(imageBytes);
+
+        const imageAspectRatio = embeddedImage.width / embeddedImage.height;
+        const pageWidth = imageAspectRatio >= 1 ? 842 : 595;
+        const pageHeight = pageWidth / imageAspectRatio;
+        const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
+
+        for (let pageIndex = 0; pageIndex < requiredPages; pageIndex += 1) {
+          const page = output.addPage([pageWidth, pageHeight]);
+          page.drawImage(embeddedImage, {
+            x: 0,
+            y: 0,
+            width: pageWidth,
+            height: pageHeight,
+          });
+        }
+
+        pages = output.getPages();
+      }
+
+      const font = await output.embedFont(StandardFonts.Helvetica);
+
+      pages.forEach((page, pageIndex) => {
         const { width, height } = page.getSize();
-
-        const overlayCanvas = document.createElement('canvas');
-        const scale = 2;
-
-        overlayCanvas.width = Math.round(width * scale);
-        overlayCanvas.height = Math.round(height * scale);
-
-        const context = overlayCanvas.getContext('2d');
-        if (!context) continue;
-
-        context.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
-
-        context.fillStyle = '#111827';
-        context.textAlign = 'center';
-        context.textBaseline = 'middle';
-        context.font = `bold ${fontSize * scale}px Arial`;
-
         const firstStudentIndex = pageIndex * rowsPerPage;
+        const scaledFontSize = fontSize * (width / 595);
 
         for (let row = 0; row < rowsPerPage; row += 1) {
           const studentIndex = firstStudentIndex + row;
           if (studentIndex >= students.length) break;
 
-          const y = ((rowStart + row * rowHeight) / 100) * overlayCanvas.height;
+          // rowStart and rowHeight are measured from the top of the page.
+          const yFromTop = ((rowStart + row * rowHeight) / 100) * height;
+          const textY = height - yFromTop - scaledFontSize * 0.35;
 
           for (const column of columns) {
             const mark = getMark(studentIndex, column.id);
-            if (mark === undefined) continue;
+            if (mark === undefined || !Number.isFinite(mark)) continue;
 
-            const x = (column.x / 100) * overlayCanvas.width;
+            const text = cleanNumber(mark);
+            const centerX = (column.x / 100) * width;
+            const textWidth = font.widthOfTextAtSize(text, scaledFontSize);
 
-            context.fillText(cleanNumber(mark), x, y);
+            page.drawText(text, {
+              x: centerX - textWidth / 2,
+              y: textY,
+              size: scaledFontSize,
+              font,
+              color: rgb(0.07, 0.09, 0.15),
+            });
           }
         }
-
-        const imageBytes = await new Promise<Uint8Array>((resolve, reject) => {
-          overlayCanvas.toBlob(async (blob) => {
-            if (!blob) {
-              reject(new Error('تعذر إنشاء طبقة النقط.'));
-              return;
-            }
-            resolve(new Uint8Array(await blob.arrayBuffer()));
-          }, 'image/png');
-        });
-
-        const overlay = await original.embedPng(imageBytes);
-
-        page.drawImage(overlay, {
-          x: 0,
-          y: 0,
-          width,
-          height,
-        });
-      }
-
-      const output = await original.save();
-      const blob = new Blob([output as BlobPart], {
-        type: 'application/pdf',
       });
 
+      const outputBytes = await output.save();
+      const blob = new Blob([outputBytes as BlobPart], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       link.download = `filled-mark-list-${Date.now()}.pdf`;
+      document.body.appendChild(link);
       link.click();
-      URL.revokeObjectURL(url);
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (caught) {
       setError(
         caught instanceof Error
           ? caught.message
-          : 'تعذر تصدير PDF.'
+          : 'تعذر إنشاء ملف PDF.'
       );
     } finally {
       setBusy(false);
@@ -921,14 +932,11 @@ export default function SmartMarksScanner({
                 <button
                   type="button"
                   disabled={busy || !previewUrl}
-                  onClick={() => {
-                    if (fileKind === 'pdf') void exportPdf();
-                    else exportImage();
-                  }}
+                  onClick={() => void exportPdf()}
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
                   <Download size={16} />
-                  Export filled copy
+                  Export PDF
                 </button>
               </div>
             )}
