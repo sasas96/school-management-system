@@ -20,6 +20,7 @@ import {
 } from '@/services/markListTemplates';
 import type {
   Student,
+  ClassRoom,
   AssessmentRecord,
   DiagnosticTestRecord,
   IntegratedActivityRecord,
@@ -48,6 +49,8 @@ interface FillColumn {
 interface Props {
   onClose: () => void;
   students: Student[];
+  classes: ClassRoom[];
+  onClassChange: (classId: string) => void;
   assessments: AssessmentRecord[];
   diagnosticTests: DiagnosticTestRecord[];
   integratedActivities: IntegratedActivityRecord[];
@@ -73,7 +76,9 @@ const cleanNumber = (value: number) =>
 
 export default function SmartMarksScanner({
   onClose,
-  students,
+  students: allStudents,
+  classes,
+  onClassChange,
   assessments,
   diagnosticTests,
   integratedActivities,
@@ -109,6 +114,17 @@ export default function SmartMarksScanner({
   const [calibrationMode, setCalibrationMode] = useState<'rowStart' | 'rowSpacing' | 'column' | null>(null);
   const [calibrationColumnId, setCalibrationColumnId] = useState(DEFAULT_COLUMNS[0].id);
   const [firstSpacingPoint, setFirstSpacingPoint] = useState<number | null>(null);
+
+  // Only students belonging to the selected class are eligible for this export.
+  // Keep the app's explicit display order; use stable name/ID fallbacks only when absent.
+  const students = useMemo(() => allStudents
+    .filter((student) => student.classId === classId)
+    .slice()
+    .sort((a, b) => {
+      // Preserve the app's current student order when displayOrder is absent.
+      if (a.displayOrder === undefined || b.displayOrder === undefined) return 0;
+      return a.displayOrder - b.displayOrder;
+    }), [allStudents, classId]);
 
   const loadTemplates = async () => {
     setTemplatesLoading(true);
@@ -150,6 +166,8 @@ export default function SmartMarksScanner({
         fontSize,
         columns,
         selectedDate,
+        classId,
+        academicYear,
       });
       setTemplates((current) => [saved, ...current]);
       setSelectedTemplateId(saved.id);
@@ -297,6 +315,7 @@ export default function SmartMarksScanner({
     }
 
     if (!classId) issues.push('ما تحدد حتى قسم.');
+    if (students.length === 0) issues.push('القسم المختار ما فيه حتى تلميذ.');
     if (!academicYear) issues.push('السنة الدراسية ديال القسم غير محددة.');
     if (columns.length === 0) issues.push('خاصك تختار عمود نقطة واحد على الأقل.');
     if (!Number.isInteger(rowsPerPage) || rowsPerPage < 1 || rowsPerPage > 100) {
@@ -611,7 +630,7 @@ export default function SmartMarksScanner({
 
     try {
       const output = await PDFDocument.create();
-      const font = await output.embedFont(StandardFonts.Helvetica);
+      const font = await output.embedFont(StandardFonts.HelveticaBold);
       const requiredPages = Math.max(1, Math.ceil(students.length / rowsPerPage));
 
       type RenderedTemplatePage = {
@@ -715,7 +734,7 @@ export default function SmartMarksScanner({
 
           // rowStart and rowHeight are percentages measured from the top.
           const yFromTop = ((rowStart + row * rowHeight) / 100) * pageHeight;
-          const textY = pageHeight - yFromTop - scaledFontSize * 0.35;
+          const textY = pageHeight - yFromTop - scaledFontSize * 0.5;
 
           for (const column of columns) {
             const mark = getMark(studentIndex, column.id);
@@ -806,7 +825,7 @@ export default function SmartMarksScanner({
               Fill Marks List
             </h2>
             <p className="text-sm text-slate-500">
-              إنشاء نسخة PDF جديدة بنفس شكل القالب مع إضافة النقط
+              القسم المختار: {classes.find((room) => room.id === classId)?.name ?? '—'} — مطابقة النقط بمعرّف التلميذ
             </p>
           </div>
 
@@ -822,6 +841,26 @@ export default function SmartMarksScanner({
 
         <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-[340px_1fr]">
           <section className="space-y-4">
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-3">
+              <label className="mb-2 block text-sm font-semibold text-sky-950">
+                Class to export
+              </label>
+              <select
+                value={classId}
+                onChange={(event) => onClassChange(event.target.value)}
+                disabled={busy}
+                className="w-full rounded-lg border border-sky-200 bg-white px-3 py-2 text-sm"
+              >
+                {classes.map((room) => (
+                  <option key={room.id} value={room.id}>
+                    {room.name} — {room.grade} ({room.academicYear})
+                  </option>
+                ))}
+              </select>
+              <p className="mt-2 text-xs text-sky-800">
+                {students.length} students. Scores are matched by Student ID and limited to this class.
+              </p>
+            </div>
             <div className="rounded-xl border-2 border-dashed border-slate-300 p-5 text-center">
               <input
                 ref={inputRef}

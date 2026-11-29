@@ -2977,7 +2977,9 @@ export function AssessmentsPage() {
       {isScannerOpen && (
         <SmartMarksScanner
           onClose={() => setIsScannerOpen(false)}
-          students={classStudents}
+          students={students}
+          classes={classes}
+          onClassChange={setClassId}
           assessments={assessments}
           diagnosticTests={diagnosticTests}
           integratedActivities={integratedActivities}
