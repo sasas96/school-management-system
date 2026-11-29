@@ -280,6 +280,117 @@ export default function SmartMarksScanner({
     selectedDate,
   ]);
 
+  // Validate source records before allowing an export.
+  // Missing marks remain blank by design; duplicates and invalid values are blocked.
+  const validationIssues = useMemo(() => {
+    const issues: string[] = [];
+    const studentIds = new Set<string>();
+
+    for (const student of students) {
+      if (studentIds.has(student.id)) {
+        issues.push(`معرّف التلميذ مكرر: ${student.name}`);
+      }
+      studentIds.add(student.id);
+    }
+
+    if (!classId) issues.push('ما تحدد حتى قسم.');
+    if (!academicYear) issues.push('السنة الدراسية ديال القسم غير محددة.');
+    if (columns.length === 0) issues.push('خاصك تختار عمود نقطة واحد على الأقل.');
+    if (!Number.isInteger(rowsPerPage) || rowsPerPage < 1 || rowsPerPage > 100) {
+      issues.push('عدد التلاميذ في الصفحة خاصو يكون بين 1 و100.');
+    }
+    if (!Number.isFinite(rowStart) || rowStart < 0 || rowStart > 100) {
+      issues.push('موضع أول سطر غير صالح.');
+    }
+    if (!Number.isFinite(rowHeight) || rowHeight <= 0) {
+      issues.push('المسافة بين الأسطر خاصها تكون أكبر من صفر.');
+    }
+
+    const columnIds = new Set<string>();
+    for (const column of columns) {
+      if (columnIds.has(column.id)) issues.push(`معرّف العمود مكرر: ${column.label}`);
+      columnIds.add(column.id);
+      if (!column.label.trim()) issues.push('كاين عمود بلا اسم.');
+      if (!Number.isFinite(column.x) || column.x < 0 || column.x > 100) {
+        issues.push(`الموضع الأفقي غير صالح فالعمود: ${column.label}`);
+      }
+      if (!Number.isFinite(column.maxScore) || column.maxScore <= 0) {
+        issues.push(`النقطة القصوى غير صالحة فالعمود: ${column.label}`);
+      }
+
+      for (const student of students) {
+        let matchingRecords: Array<{ score: number; date?: string }> = [];
+
+        if (column.source === 'Integrated Activities') {
+          matchingRecords = integratedActivities.filter((item) =>
+            item.studentId === student.id &&
+            item.classId === classId &&
+            item.academicYear === academicYear &&
+            item.term === term &&
+            item.date === selectedDate
+          ).map((item) => ({ score: item.total, date: item.date }));
+        } else if (column.source === 'Diagnostic Test') {
+          matchingRecords = diagnosticTests.filter((item) =>
+            item.studentId === student.id &&
+            item.classId === classId &&
+            item.academicYear === academicYear &&
+            item.term === term
+          ).map((item) => ({ score: item.score, date: item.date }));
+        } else {
+          matchingRecords = assessments.filter((item) =>
+            item.studentId === student.id &&
+            item.classId === classId &&
+            item.academicYear === academicYear &&
+            item.term === term &&
+            item.name === column.source
+          ).map((item) => ({ score: item.score, date: item.date }));
+        }
+
+        if (matchingRecords.length > 1) {
+          issues.push(`سجلات مكررة: ${student.name} — ${column.label}`);
+          continue;
+        }
+
+        const record = matchingRecords[0];
+        if (!record) continue; // Missing marks are intentionally left blank.
+
+        if (!Number.isFinite(record.score)) {
+          issues.push(`نقطة غير رقمية: ${student.name} — ${column.label}`);
+        } else if (record.score < 0 || record.score > column.maxScore) {
+          issues.push(
+            `نقطة خارج المجال (0–${column.maxScore}): ${student.name} — ${column.label} (${record.score})`
+          );
+        }
+      }
+    }
+
+    return [...new Set(issues)];
+  }, [
+    students,
+    columns,
+    assessments,
+    diagnosticTests,
+    integratedActivities,
+    classId,
+    academicYear,
+    term,
+    selectedDate,
+    rowsPerPage,
+    rowStart,
+    rowHeight,
+  ]);
+
+  const validateBeforeExport = () => {
+    if (validationIssues.length > 0) {
+      setError(
+        `ما يمكنش نصدر اللائحة حتى تصلح ${validationIssues.length} مشكل. أول مشكل: ${validationIssues[0]}`
+      );
+      return false;
+    }
+    setError('');
+    return true;
+  };
+
   const addColumn = () => {
     const id = `column-${Date.now()}`;
 
@@ -488,7 +599,7 @@ export default function SmartMarksScanner({
 
   // Always export a PDF, regardless of whether the uploaded source is a PDF or image.
   const exportPdf = async () => {
-    if (!file || !fileKind) return;
+    if (!validateBeforeExport() || !file || !fileKind) return;
 
     setBusy(true);
     setError('');
@@ -877,6 +988,24 @@ export default function SmartMarksScanner({
                 تأكد أن ترتيب اللائحة مطابق لترتيب التلاميذ فالتطبيق. الخانات الفارغة فالسجلات غتبقى فارغة فالوثيقة.
               </p>
             </div>
+
+            <div className={`rounded-lg p-3 text-sm ${validationIssues.length ? 'border border-rose-200 bg-rose-50 text-rose-800' : 'border border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+              <p className="font-semibold">
+                {validationIssues.length
+                  ? `خاص التصحيح قبل التصدير: ${validationIssues.length} مشكل`
+                  : 'فحص البيانات سليم — يمكن التصدير'}
+              </p>
+              {validationIssues.length > 0 && (
+                <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
+                  {validationIssues.slice(0, 5).map((issue, index) => (
+                    <li key={`${index}-${issue}`}>{issue}</li>
+                  ))}
+                  {validationIssues.length > 5 && (
+                    <li>و {validationIssues.length - 5} مشاكل أخرى…</li>
+                  )}
+                </ul>
+              )}
+            </div>
           </section>
 
           <section className="min-w-0 space-y-3">
@@ -931,7 +1060,7 @@ export default function SmartMarksScanner({
 
                 <button
                   type="button"
-                  disabled={busy || !previewUrl}
+                  disabled={busy || !previewUrl || validationIssues.length > 0}
                   onClick={() => void exportPdf()}
                   className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white disabled:opacity-50"
                 >
