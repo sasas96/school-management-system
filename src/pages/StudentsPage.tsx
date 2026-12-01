@@ -9,6 +9,10 @@ import {
   Trash2,
   Upload,
   FileSpreadsheet,
+  ArrowUp,
+  ArrowDown,
+  ArrowDownUp,
+  GripVertical,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
@@ -493,6 +497,7 @@ export function StudentsPage() {
     addStudent,
     updateStudent,
     deleteStudent,
+    reorderStudents,
   } = useData();
 
   const classes =
@@ -583,6 +588,86 @@ export function StudentsPage() {
   );
 
   /* =====================================================
+     STUDENT REORDERING
+  ===================================================== */
+
+  const [isReordering, setIsReordering] = useState(false);
+  const [draftOrder, setDraftOrder] = useState<string[]>([]);
+  const [draggedStudentId, setDraggedStudentId] = useState<string | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+
+  const classStudentsInOrder = useMemo(() => {
+    return students
+      .filter((student) => student.classId === selectedClass)
+      .map((student, originalIndex) => ({ student, originalIndex }))
+      .sort((a, b) => {
+        const aOrder = a.student.displayOrder;
+        const bOrder = b.student.displayOrder;
+
+        if (aOrder == null && bOrder == null) return a.originalIndex - b.originalIndex;
+        if (aOrder == null) return -1;
+        if (bOrder == null) return 1;
+        return aOrder - bOrder || a.originalIndex - b.originalIndex;
+      })
+      .map(({ student }) => student);
+  }, [students, selectedClass]);
+
+  const startReordering = () => {
+    if (!selectedClass || search.trim()) return;
+    setDraftOrder(classStudentsInOrder.map((student) => student.id));
+    setIsReordering(true);
+    setSelectedStudentIds(new Set());
+  };
+
+  const cancelReordering = () => {
+    setIsReordering(false);
+    setDraftOrder([]);
+    setDraggedStudentId(null);
+  };
+
+  const moveStudent = (studentId: string, direction: -1 | 1) => {
+    setDraftOrder((current) => {
+      const from = current.indexOf(studentId);
+      const to = from + direction;
+      if (from < 0 || to < 0 || to >= current.length) return current;
+      const next = [...current];
+      [next[from], next[to]] = [next[to], next[from]];
+      return next;
+    });
+  };
+
+  const handleDropStudent = (targetStudentId: string) => {
+    if (!draggedStudentId || draggedStudentId === targetStudentId) return;
+    setDraftOrder((current) => {
+      const next = [...current];
+      const from = next.indexOf(draggedStudentId);
+      const to = next.indexOf(targetStudentId);
+      if (from < 0 || to < 0) return current;
+      next.splice(from, 1);
+      next.splice(to, 0, draggedStudentId);
+      return next;
+    });
+    setDraggedStudentId(null);
+  };
+
+  const saveStudentOrder = async () => {
+    if (!selectedClass || draftOrder.length !== classStudentsInOrder.length) return;
+    setSavingOrder(true);
+    try {
+      await reorderStudents(selectedClass, draftOrder);
+      setIsReordering(false);
+      setDraftOrder([]);
+      setDraggedStudentId(null);
+      alert('Student order saved successfully.');
+    } catch (error) {
+      console.error('SAVE STUDENT ORDER ERROR:', error);
+      alert(error instanceof Error ? error.message : 'Failed to save student order.');
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
+  /* =====================================================
      FILTER
   ===================================================== */
 
@@ -617,12 +702,27 @@ export function StudentsPage() {
             matchesClass
           );
         }
-      );
+      ).map((student, originalIndex) => ({ student, originalIndex }))
+        .sort((a, b) => {
+          const aOrder = a.student.displayOrder;
+          const bOrder = b.student.displayOrder;
+          if (aOrder == null && bOrder == null) return a.originalIndex - b.originalIndex;
+          if (aOrder == null) return -1;
+          if (bOrder == null) return 1;
+          return aOrder - bOrder || a.originalIndex - b.originalIndex;
+        })
+        .map(({ student }) => student);
     }, [
       students,
       search,
       selectedClass,
     ]);
+
+  const displayedStudents = isReordering
+    ? draftOrder
+        .map((id) => students.find((student) => student.id === id))
+        .filter((student): student is Student => Boolean(student))
+    : filteredStudents;
 
   /* =====================================================
      ADD
@@ -1345,6 +1445,7 @@ const studentData: Student = {
 
               <input
                 type="text"
+                disabled={isReordering}
                 value={search}
                 onChange={(e) =>
                   setSearch(
@@ -1358,6 +1459,7 @@ const studentData: Student = {
             </div>
 
             <select
+              disabled={isReordering}
               value={selectedClass}
               onChange={(e) =>
                 setSelectedClass(
@@ -1449,18 +1551,68 @@ const studentData: Student = {
           </div>
         )}
 
+        {/* STUDENT ORDER CONTROLS */}
+        <div className="mb-4 flex flex-col gap-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-800">Student order</h2>
+            <p className="mt-1 text-xs text-gray-500">
+              {isReordering
+                ? 'Drag students or use the arrows, then save your changes.'
+                : 'Choose one class to arrange its student list.'}
+            </p>
+          </div>
+
+          {!isReordering ? (
+            <button
+              type="button"
+              onClick={startReordering}
+              disabled={!selectedClass || Boolean(search.trim()) || classStudentsInOrder.length < 2}
+              title={!selectedClass ? 'Select one class first' : search.trim() ? 'Clear the search field first' : 'Reorder students'}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ArrowDownUp size={17} />
+              Reorder Students
+            </button>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={cancelReordering}
+                disabled={savingOrder}
+                className="rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveStudentOrder}
+                disabled={savingOrder || draftOrder.length < 2}
+                className="inline-flex items-center gap-2 rounded-lg bg-gray-800 px-4 py-2.5 text-sm font-medium text-white hover:bg-gray-700 disabled:opacity-50"
+              >
+                <Save size={17} />
+                {savingOrder ? 'Saving...' : 'Save Order'}
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* TABLE */}
 
         <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
 
           <div className="overflow-x-auto">
 
-            <table className="w-full min-w-[700px]">
+            <table className="w-full min-w-[760px]">
 
               <thead className="border-b border-gray-200 bg-gray-50">
 
                 <tr>
 
+                  {isReordering && (
+                    <th className="w-20 px-3 py-3 text-center text-xs font-semibold uppercase tracking-wide text-gray-500">
+                      Order
+                    </th>
+                  )}
                   <th className="w-12 px-5 py-3 text-center">
                       <input
                         type="checkbox"
@@ -1512,7 +1664,7 @@ const studentData: Student = {
                   <tr>
 
                     <td
-                      colSpan={5}
+                      colSpan={isReordering ? 6 : 5}
                       className="px-5 py-12 text-center text-sm text-gray-500"
                     >
                       No students found.
@@ -1520,15 +1672,50 @@ const studentData: Student = {
 
                   </tr>
                 ) : (
-                  filteredStudents.map(
-                    (student) => (
+                  displayedStudents.map(
+                    (student, rowIndex) => (
                       <tr
                         key={
                           student.id
                         }
-                        className="transition hover:bg-gray-50"
+                        draggable={isReordering}
+                        onDragStart={() => isReordering && setDraggedStudentId(student.id)}
+                        onDragOver={(event) => {
+                          if (isReordering) event.preventDefault();
+                        }}
+                        onDrop={() => isReordering && handleDropStudent(student.id)}
+                        onDragEnd={() => setDraggedStudentId(null)}
+                        className={`transition hover:bg-gray-50 ${isReordering ? 'cursor-move' : ''} ${draggedStudentId === student.id ? 'bg-gray-100 opacity-50' : ''}`}
                       >
 
+                        {isReordering && (
+                          <td className="px-3 py-4">
+                            <div className="flex items-center justify-center gap-1">
+                              <GripVertical size={17} className="text-gray-400" />
+                              <span className="w-5 text-center text-xs font-semibold text-gray-500">{rowIndex + 1}</span>
+                              <div className="flex flex-col">
+                                <button
+                                  type="button"
+                                  onClick={() => moveStudent(student.id, -1)}
+                                  disabled={rowIndex === 0 || savingOrder}
+                                  aria-label={`Move ${student.nameAr || student.name} up`}
+                                  className="rounded p-0.5 text-gray-500 hover:bg-gray-100 disabled:opacity-25"
+                                >
+                                  <ArrowUp size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => moveStudent(student.id, 1)}
+                                  disabled={rowIndex === displayedStudents.length - 1 || savingOrder}
+                                  aria-label={`Move ${student.nameAr || student.name} down`}
+                                  className="rounded p-0.5 text-gray-500 hover:bg-gray-100 disabled:opacity-25"
+                                >
+                                  <ArrowDown size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        )}
                         <td className="w-12 px-5 py-4 text-center">
                           <input
                             type="checkbox"
@@ -1593,6 +1780,7 @@ const studentData: Student = {
 
                             <button
                               type="button"
+                              disabled={isReordering}
                               onClick={() =>
                                 openEdit(
                                   student
@@ -1606,6 +1794,7 @@ const studentData: Student = {
 
                             <button
                               type="button"
+                              disabled={isReordering}
                               onClick={() =>
                                 handleDelete(
                                   student

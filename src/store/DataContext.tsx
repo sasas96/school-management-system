@@ -43,6 +43,11 @@ interface DataContextValue {
     student: Student
   ) => Promise<void>;
 
+  reorderStudents: (
+    classId: string,
+    orderedStudentIds: string[]
+  ) => Promise<void>;
+
   deleteStudent: (
     studentId: string
   ) => Promise<void>;
@@ -1438,6 +1443,98 @@ export function DataProvider({
   };
 
   /* ===================================================
+     REORDER STUDENTS
+  =================================================== */
+
+  const reorderStudents = async (
+    classId: string,
+    orderedStudentIds: string[]
+  ) => {
+    if (!authUserId || !initialLoadComplete) {
+      throw new Error('Data is not ready. Please wait and try again.');
+    }
+
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      throw authError ?? new Error('No authenticated user.');
+    }
+
+    if (user.id !== authUserId) {
+      throw new Error('Authentication changed. Please refresh and try again.');
+    }
+
+    const classStudents = data.students.filter(
+      (student) => student.classId === classId
+    );
+
+    const currentIds = new Set(classStudents.map((student) => student.id));
+    const submittedIds = new Set(orderedStudentIds);
+
+    if (
+      orderedStudentIds.length !== classStudents.length ||
+      submittedIds.size !== orderedStudentIds.length ||
+      orderedStudentIds.some((id) => !currentIds.has(id))
+    ) {
+      throw new Error('Invalid student order. Please refresh and try again.');
+    }
+
+    // Keep the original order values so a failed partial save can be rolled back.
+    const originalOrder = new Map(
+      classStudents.map((student) => [student.id, student.displayOrder ?? null])
+    );
+
+    try {
+      for (let index = 0; index < orderedStudentIds.length; index++) {
+        const studentId = orderedStudentIds[index];
+        const { error } = await supabase
+          .from('students')
+          .update({ display_order: index })
+          .eq('id', studentId)
+          .eq('class_id', classId)
+          .eq('user_id', user.id);
+
+        if (error) throw error;
+      }
+    } catch (saveError) {
+      // Best-effort rollback if any individual update failed.
+      for (const [studentId, displayOrder] of originalOrder) {
+        const { error: rollbackError } = await supabase
+          .from('students')
+          .update({ display_order: displayOrder })
+          .eq('id', studentId)
+          .eq('class_id', classId)
+          .eq('user_id', user.id);
+
+        if (rollbackError) {
+          console.error('Failed to roll back student order:', rollbackError);
+        }
+      }
+
+      throw saveError;
+    }
+
+    const orderMap = new Map(
+      orderedStudentIds.map((id, index) => [id, index])
+    );
+
+    setDataState((currentData) => ({
+      ...currentData,
+      students: currentData.students.map((student) =>
+        student.classId === classId
+          ? {
+              ...student,
+              displayOrder: orderMap.get(student.id)!,
+            }
+          : student
+      ),
+    }));
+  };
+
+  /* ===================================================
      DELETE STUDENT
   =================================================== */
 
@@ -1503,6 +1600,7 @@ export function DataProvider({
       clearAll,
       addStudent,
       updateStudent,
+      reorderStudents,
       deleteStudent,
     }),
     [data]

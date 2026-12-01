@@ -371,11 +371,23 @@ export function AttendancePage() {
       return [];
     }
 
-    return data.students.filter(
-      (student) =>
-        student.classId ===
-        selectedClassId
-    );
+    return data.students
+      .map((student, originalIndex) => ({ student, originalIndex }))
+      .filter(({ student }) => student.classId === selectedClassId)
+      .sort((a, b) => {
+        const aOrder = a.student.displayOrder;
+        const bOrder = b.student.displayOrder;
+
+        // Keep legacy students without displayOrder in their original relative order.
+        if (aOrder == null && bOrder == null) {
+          return a.originalIndex - b.originalIndex;
+        }
+        if (aOrder == null) return -1;
+        if (bOrder == null) return 1;
+
+        return aOrder - bOrder || a.originalIndex - b.originalIndex;
+      })
+      .map(({ student }) => student);
   }, [
     data.students,
     selectedClassId,
