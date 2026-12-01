@@ -8,7 +8,7 @@ import { LoginPage } from '@/pages/LoginPage';
 
 import { DashboardPage } from '@/pages/DashboardPage';
 import { ClassesPage } from '@/pages/ClassesPage';
-import { StudentsPage } from '@/pages/StudentsPage';
+import { StudentsPage } from '@/pages/StudentsPage_OfficialOrder';
 import { AttendancePage } from '@/pages/AttendancePage';
 import { AssessmentsPage } from '@/pages/AssessmentsPage';
 import { ReportsPage } from '@/pages/ReportsPage';
